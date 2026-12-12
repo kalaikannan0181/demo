@@ -6,6 +6,7 @@ import { ApiError } from "../api/client";
 import { fetchProductBySlug, fetchProductReviews, submitProductReview } from "../api/commerce";
 import { AuthModal } from "../components/AuthModal";
 import { AutoVideo } from "../components/AutoVideo";
+import { handleImageError } from "../components/mediaFallback";
 import { formatPrice, products } from "../data/catalog";
 import { useAuth } from "../state/auth";
 import { useShop } from "../state/shopContext";
@@ -157,10 +158,11 @@ export function ProductDetail() {
             <AutoVideo
               src={activeMedia.url}
               poster={activeMedia.posterUrl || product.image}
+              alt={activeMedia.altText}
               style={{ width: "100%", height: "100%", objectFit: "cover" }}
             />
           ) : (
-            <img src={activeMedia.url} alt={activeMedia.altText} />
+            <img src={activeMedia.url} alt={activeMedia.altText} onError={handleImageError} />
           )}
 
           {mediaList.length > 1 && (
@@ -179,7 +181,7 @@ export function ProductDetail() {
                       <Play size={12} /> Video
                     </span>
                   ) : (
-                    <img src={m.url} alt={m.altText} />
+                    <img src={m.url} alt={m.altText} onError={handleImageError} />
                   )}
                 </button>
               ))}

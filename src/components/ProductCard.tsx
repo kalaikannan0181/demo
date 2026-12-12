@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { formatPrice, type Product } from "../data/catalog";
 import { useShop } from "../state/shopContext";
 import { AutoVideo } from "./AutoVideo";
+import { handleImageError } from "./mediaFallback";
 
 export function ProductCard({ product }: { product: Product }) {
   const { addToCart, toggleWishlist, wishlist } = useShop();
@@ -16,7 +17,12 @@ export function ProductCard({ product }: { product: Product }) {
           {videoUrl ? (
             <AutoVideo src={videoUrl} poster={product.image} className="product-image" />
           ) : (
-            <img src={product.image} alt={product.alt} className="product-image" />
+            <img
+              src={product.image}
+              alt={product.alt}
+              className="product-image"
+              onError={handleImageError}
+            />
           )}
           {product.badge && <span className="product-badge">{product.badge}</span>}
         </Link>

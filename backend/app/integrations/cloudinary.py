@@ -86,9 +86,33 @@ def upload_media_asset(
     return f"/uploads/{unique_name}", f"local:{unique_name}", media_type
 
 
-def delete_local_media_if_applicable(public_id: str | None) -> None:
-    if public_id and public_id.startswith("local:"):
+def delete_local_media_if_applicable(public_id: str | None, media_type: str = "image") -> None:
+    if not public_id:
+        return
+    if public_id.startswith("local:"):
         filename = public_id.removeprefix("local:")
         candidate = Path(settings.MEDIA_UPLOAD_DIR) / filename
         if candidate.is_file():
             candidate.unlink(missing_ok=True)
+        return
+    if is_cloudinary_configured():
+        timestamp = int(time.time())
+        params = f"public_id={public_id}&timestamp={timestamp}{settings.CLOUDINARY_API_SECRET}"
+        signature = hashlib.sha1(params.encode("utf-8")).hexdigest()
+        endpoint = (
+            f"https://api.cloudinary.com/v1_1/{settings.CLOUDINARY_CLOUD_NAME}/"
+            f"{'video' if media_type == 'video' else 'image'}/destroy"
+        )
+        try:
+            httpx.post(
+                endpoint,
+                data={
+                    "public_id": public_id,
+                    "api_key": settings.CLOUDINARY_API_KEY,
+                    "timestamp": str(timestamp),
+                    "signature": signature,
+                },
+                timeout=15.0,
+            )
+        except Exception:
+            pass

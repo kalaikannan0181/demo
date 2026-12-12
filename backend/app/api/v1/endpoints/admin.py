@@ -814,7 +814,7 @@ def delete_product_media(media_id: UUID, context: ProductCsrf, db: Database) -> 
     media = db.scalar(select(ProductImage).where(ProductImage.id == media_id))
     if not media:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media asset not found")
-    delete_local_media_if_applicable(media.public_id)
+    delete_local_media_if_applicable(media.public_id, media.media_type)
     _log_admin(
         db,
         context.user.id,

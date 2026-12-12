@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { fetchProducts } from "../api/commerce";
 import { ProductCard } from "../components/ProductCard";
+import { AutoVideo } from "../components/AutoVideo";
+import { handleImageError } from "../components/mediaFallback";
 import { AtelierFilms } from "../components/home/AtelierFilms";
 import { FabricFinish } from "../components/home/FabricFinish";
 import { Lookbook } from "../components/home/Lookbook";
@@ -145,6 +147,7 @@ export function Home() {
               key={product.id}
               src={product.image}
               alt={product.alt}
+              onError={handleImageError}
               initial={{ opacity: 0, scale: 1.05 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0 }}
@@ -220,7 +223,7 @@ export function Home() {
               }}
               layout
             >
-              <img src={item.image} alt={item.name} />
+              <img src={item.image} alt={item.name} onError={handleImageError} />
               <div className="collection-overlay">
                 <span>0{index + 1}</span>
                 <div>
@@ -248,6 +251,7 @@ export function Home() {
               src="/images/real-amber-zardozi-portrait.jpg"
               alt="Curated trousseau bridal silk close-up with hand-embroidered zardozi blouse"
               style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              onError={handleImageError}
             />
             <span>{look.length || "0"} / 4 SELECTED</span>
           </div>
@@ -274,7 +278,7 @@ export function Home() {
                   }
                 >
                   <span>0{index + 1}</span>
-                  <img src={item.image} alt={item.alt} />
+                  <img src={item.image} alt={item.alt} onError={handleImageError} />
                   <div>
                     <strong>{item.name}</strong>
                     <small>{item.weave}</small>
@@ -298,13 +302,10 @@ export function Home() {
       </section>
 
       <section className="studio">
-        <video
+        <AutoVideo
           src="/videos/real-bridal-saree-shoot.mp4#t=1"
-          autoPlay
-          loop
-          muted
-          playsInline
-          preload="auto"
+          poster="/images/real-bridal-crimson.jpg"
+          alt="VAEL Bridal Atelier silk campaign film"
         />
         <div className="studio-overlay">
           <p className="eyebrow">VAEL BRIDAL ATELIER / 02</p>

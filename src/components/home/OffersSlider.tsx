@@ -5,6 +5,8 @@ import { Link } from "react-router";
 import { fetchProducts } from "../../api/commerce";
 import { offers } from "../../data/campaigns";
 import { formatPrice, products as fallbackProducts } from "../../data/catalog";
+import { AutoVideo } from "../AutoVideo";
+import { handleImageError } from "../mediaFallback";
 
 export function OffersSlider() {
   const [active, setActive] = useState(0);
@@ -44,17 +46,15 @@ export function OffersSlider() {
       <div className="offer-card">
         <div className="offer-media">
           {"video" in offer && offer.video ? (
-            <video
+            <AutoVideo
               key={offer.id}
               src={offer.video}
-              autoPlay
-              loop
-              muted
-              playsInline
+              poster={offer.image}
+              alt={offer.title}
               style={{ width: "100%", height: "100%", objectFit: "cover" }}
             />
           ) : (
-            <img key={offer.id} src={offer.image} alt={offer.title} />
+            <img key={offer.id} src={offer.image} alt={offer.title} onError={handleImageError} />
           )}
           {linkedProduct ? (
             <div className="offer-media-caption">

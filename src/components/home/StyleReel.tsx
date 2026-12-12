@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { fetchProducts } from "../../api/commerce";
 import { formatPrice, products as fallbackProducts } from "../../data/catalog";
 import { AutoVideo } from "../AutoVideo";
+import { handleImageError } from "../mediaFallback";
 
 export function StyleReel() {
   const section = useRef<HTMLElement>(null);
@@ -49,9 +50,9 @@ export function StyleReel() {
             <article className="reel-card" key={product.id}>
               <span>{String(index + 1).padStart(2, "0")}</span>
               {product.video ? (
-                <AutoVideo src={product.video} poster={product.image} />
+                <AutoVideo src={product.video} poster={product.image} alt={product.alt} />
               ) : (
-                <img src={product.image} alt={product.alt} />
+                <img src={product.image} alt={product.alt} onError={handleImageError} />
               )}
               <div>
                 <p>{product.weave}</p>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { formatPrice, products } from "../../data/catalog";
 import { lookbookChapters } from "../../data/campaigns";
+import { handleImageError } from "../mediaFallback";
 
 export function Lookbook() {
   const [chapter, setChapter] = useState(0);
@@ -40,7 +41,7 @@ export function Lookbook() {
                   style={{ width: "100%", height: "100%", objectFit: "cover" }}
                 />
               ) : (
-                <img src={page.image} alt={page.title} />
+                <img src={page.image} alt={page.title} onError={handleImageError} />
               )}
               <span>{String(chapter + 1).padStart(2, "0")}</span>
               <h3>{page.title}</h3>
@@ -48,7 +49,7 @@ export function Lookbook() {
             <div className="book-page">
               <p className="eyebrow">{page.title}</p>
               <h3>{page.note}</h3>
-              <img src={product.image} alt={product.alt} />
+              <img src={product.image} alt={product.alt} onError={handleImageError} />
               <div>
                 <div>
                   <strong>{product.name}</strong>
