@@ -1,0 +1,1 @@
+"""CLI administration scripts package."""
