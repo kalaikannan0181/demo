@@ -9,8 +9,10 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: "/",
+    publicDir: "public",
     build: {
-      emptyOutDir: false,
+      outDir: "dist",
+      copyPublicDir: true,
       sourcemap: emitSourcemaps ? "inline" : false,
       minify: !emitSourcemaps,
     },

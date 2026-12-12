@@ -77,6 +77,11 @@ def upload_media_asset(
         body = res.json()
         return body["secure_url"], body.get("public_id"), media_type
 
+    if settings.APP_ENV == "production":
+        raise ValueError(
+            "Configure CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET for production media storage."
+        )
+
     upload_root = Path(settings.MEDIA_UPLOAD_DIR)
     upload_root.mkdir(parents=True, exist_ok=True)
     ext = Path(filename).suffix.lower() or (".mp4" if media_type == "video" else ".jpg")
