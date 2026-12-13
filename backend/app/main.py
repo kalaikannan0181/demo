@@ -26,6 +26,8 @@ async def lifespan(_: FastAPI):
             raise RuntimeError("Production deployment requires a strong SECRET_KEY (>= 32 chars)")
         if is_sqlite:
             raise RuntimeError("Production deployment requires PostgreSQL DATABASE_URL")
+        if any(host in settings.DATABASE_URL for host in ("@localhost", "@127.0.0.1")):
+            raise RuntimeError("Production deployment must not use localhost as DATABASE_URL host")
     Path(settings.MEDIA_UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
     if settings.APP_ENV != "test":
         if is_sqlite:

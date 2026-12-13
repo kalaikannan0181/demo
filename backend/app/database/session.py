@@ -13,9 +13,19 @@ def _count_sql_queries(_conn, _cursor, _statement, _parameters, _context, _execu
     metrics.record_db_query()
 
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")
-engine_kwargs: dict = {"pool_pre_ping": not is_sqlite}
-if is_sqlite:
-    engine_kwargs["connect_args"] = {"check_same_thread": False}
+engine_kwargs: dict = {
+    "pool_pre_ping": not is_sqlite,
+    "connect_args": settings.database_connect_args,
+}
+if not is_sqlite:
+    engine_kwargs.update(
+        {
+            "pool_size": settings.DB_POOL_SIZE,
+            "max_overflow": settings.DB_MAX_OVERFLOW,
+            "pool_recycle": settings.DB_POOL_RECYCLE,
+            "pool_timeout": settings.DB_POOL_TIMEOUT,
+        }
+    )
 
 engine = create_engine(settings.DATABASE_URL, **engine_kwargs)
 

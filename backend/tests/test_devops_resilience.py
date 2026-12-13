@@ -352,3 +352,33 @@ def test_gateway_headers_payload_limit_probes_and_protected_metrics(client, db) 
     assert m_prom.status_code == 200
     assert "vael_http_requests_total" in m_prom.text
     assert "vael_circuit_breaker_state" in m_prom.text
+
+
+def test_supabase_connection_normalization_ssl_pooler_and_idempotent_seed(db) -> None:
+    from app.core.config import Settings
+
+    supa = Settings(
+        APP_ENV="production",
+        DATABASE_URL="postgres://vael_app_runtime:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres",
+        MIGRATION_DATABASE_URL="postgresql://postgres:owner@db.projref.supabase.co:5432/postgres",
+        SECRET_KEY="x" * 32,
+    )
+    assert supa.DATABASE_URL.startswith("postgresql+psycopg://")
+    assert supa.effective_migration_database_url.startswith("postgresql+psycopg://")
+    assert supa.database_connect_args == {"sslmode": "require", "prepare_threshold": None}
+
+    # Seed twice and verify admin price edit is preserved on repeat seed
+    seed_catalog(db)
+    prod = db.scalar(select(User))  # verify session queries cleanly
+    from app.models.catalog import Product
+
+    kanjee = db.scalar(select(Product).where(Product.slug == "kanjeevaram-crimson-bridal"))
+    assert kanjee is not None
+    kanjee.original_price = 48000
+    kanjee.selling_price = 42500
+    db.commit()
+
+    seed_catalog(db)
+    db.refresh(kanjee)
+    assert float(kanjee.selling_price) == 42500.0
+

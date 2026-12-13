@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     APP_NAME: str = "VAEL Saree Atelier API"
     API_V1_PREFIX: str = "/api/v1"
     DATABASE_URL: str = "sqlite:///./vael_dev.db"
+    MIGRATION_DATABASE_URL: str = Field(default="", repr=False)
+    DATABASE_SSL_MODE: str = ""
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_RECYCLE: int = 1800
+    DB_POOL_TIMEOUT: int = 30
+    DISABLE_PREPARED_STATEMENTS: bool = False
     FRONTEND_URL: str = "http://localhost:8443"
     BACKEND_URL: str = "http://127.0.0.1:8000"
     CORS_ORIGINS: str = ""
@@ -66,7 +73,7 @@ class Settings(BaseSettings):
     CIRCUIT_RECOVERY_SECONDS: int = 30
     CIRCUIT_HALF_OPEN_MAX_CALLS: int = 2
 
-    @field_validator("DATABASE_URL", mode="before")
+    @field_validator("DATABASE_URL", "MIGRATION_DATABASE_URL", mode="before")
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:
         if isinstance(value, str):
@@ -75,6 +82,26 @@ class Settings(BaseSettings):
             if value.startswith("postgresql://"):
                 return "postgresql+psycopg://" + value.removeprefix("postgresql://")
         return value
+
+    @property
+    def effective_migration_database_url(self) -> str:
+        return self.MIGRATION_DATABASE_URL or self.DATABASE_URL
+
+    @property
+    def database_connect_args(self) -> dict:
+        if self.DATABASE_URL.startswith("sqlite"):
+            return {"check_same_thread": False}
+        args: dict = {}
+        ssl_mode = self.DATABASE_SSL_MODE.strip()
+        if not ssl_mode and self.APP_ENV == "production" and "sslmode=" not in self.DATABASE_URL:
+            if not any(h in self.DATABASE_URL for h in ("@localhost", "@127.0.0.1", "@postgres:")):
+                ssl_mode = "require"
+        if ssl_mode and "sslmode=" not in self.DATABASE_URL:
+            args["sslmode"] = ssl_mode
+        if self.DISABLE_PREPARED_STATEMENTS or ":6543/" in self.DATABASE_URL:
+            # Required for Psycopg 3 compatibility with Supabase PgBouncer transaction pooling (port 6543).
+            args["prepare_threshold"] = None
+        return args
 
     @property
     def secure_cookies(self) -> bool:
