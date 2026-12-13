@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import CsrfUser, CurrentUser, OptionalUser
 from app.core.config import settings
+from app.core.rate_limit import DEFAULT_POLICIES, extract_client_ip, rate_limiter
 from app.core.security import digest_secret, hash_password, verify_password
 from app.database.session import get_db
 from app.models.commerce import Address
@@ -39,8 +40,7 @@ Database = Annotated[Session, Depends(get_db)]
 
 
 def client_ip(request: Request) -> str | None:
-    forwarded = request.headers.get("x-forwarded-for")
-    return (forwarded.split(",")[0].strip() if forwarded else request.client.host if request.client else None)
+    return extract_client_ip(request)
 
 
 def set_session_cookies(response: Response, tokens: SessionTokens, *, remember_me: bool = True) -> None:
@@ -98,6 +98,18 @@ def register(data: RegistrationRequest, request: Request, response: Response, db
 
 @router.post("/login", response_model=UserRead)
 def login(data: LoginRequest, request: Request, response: Response, db: Database) -> UserRead:
+    ip = client_ip(request) or "unknown"
+    if settings.RATE_LIMIT_ENABLED:
+        rl = rate_limiter.check(
+            DEFAULT_POLICIES["auth_login"],
+            f"login:{data.email.strip().lower()}:{ip}",
+        )
+        if not rl.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts for this account. Please retry shortly.",
+                headers={"Retry-After": str(rl.retry_after)},
+            )
     service = AuthService(db)
     try:
         user = service.authenticate(data.email, data.password)

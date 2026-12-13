@@ -20,6 +20,7 @@ from app.models.commerce import (
     CouponRedemption,
     Inventory,
     InventoryMovement,
+    InventoryReservation,
     Order,
     OrderItem,
     OrderStatusHistory,
@@ -122,6 +123,7 @@ class CartService:
         return cart
 
     def add_item(self, cart: Cart, variant_id: UUID, quantity: int) -> CartRead:
+        OrderService(self.db).release_expired_reservations()
         variant = self.db.scalar(
             select(ProductVariant)
             .options(selectinload(ProductVariant.inventory), selectinload(ProductVariant.product))
@@ -149,6 +151,7 @@ class CartService:
         return self.serialize(refreshed)
 
     def update_item(self, cart: Cart, item_id: UUID, quantity: int) -> CartRead:
+        OrderService(self.db).release_expired_reservations()
         item = self.db.scalar(
             select(CartItem)
             .options(selectinload(CartItem.variant).selectinload(ProductVariant.inventory))
@@ -183,6 +186,7 @@ class CartService:
         return self.serialize(refreshed)
 
     def merge_guest_into_user(self, user: User, guest_token: str | None, items: list[tuple[UUID, int]]) -> CartRead:
+        OrderService(self.db).release_expired_reservations()
         user_cart = self.get_cart(user=user, guest_token=None, create=True)
         assert user_cart is not None
         to_merge: list[tuple[UUID, int]] = list(items)
@@ -473,6 +477,35 @@ class OrderService:
             coupon_message=coupon_message,
         )
 
+    def release_expired_reservations(self) -> int:
+        now = datetime.now(UTC)
+        expired = self.db.scalars(
+            select(InventoryReservation)
+            .where(InventoryReservation.status == "active", InventoryReservation.expires_at <= now)
+            .order_by(InventoryReservation.variant_id.asc())
+        ).all()
+        released_count = 0
+        for reservation in expired:
+            inventory = self.db.scalar(
+                select(Inventory).where(Inventory.variant_id == reservation.variant_id).with_for_update()
+            )
+            if inventory:
+                inventory.reserved_quantity = max(0, inventory.reserved_quantity - reservation.quantity)
+                inventory.version += 1
+                self.db.add(
+                    InventoryMovement(
+                        variant_id=reservation.variant_id,
+                        change_amount=reservation.quantity,
+                        reason="reservation_expired",
+                        reference_id=str(reservation.order_id),
+                    )
+                )
+            reservation.status = "expired"
+            released_count += 1
+        if released_count:
+            self.db.flush()
+        return released_count
+
     def checkout(self, user: User, data: CheckoutRequest, idempotency_key: str) -> OrderRead:
         existing_order = self.db.scalar(
             self._order_query().where(Order.idempotency_key == idempotency_key, Order.user_id == user.id)
@@ -505,16 +538,20 @@ class OrderService:
                     detail="Select or add a delivery address to place your order",
                 )
 
+        self.release_expired_reservations()
+
         subtotal = Decimal("0.00")
         raw_items: list[tuple[ProductVariant, int, Decimal, Decimal, Decimal]] = []
-        for item in cart.items:
+        for item in sorted(cart.items, key=lambda entry: str(entry.variant_id)):
             variant = item.variant
             if not variant.is_active or variant.product.status != "active":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"{variant.product.name} is no longer available",
                 )
-            inventory = variant.inventory
+            inventory = self.db.scalar(
+                select(Inventory).where(Inventory.variant_id == variant.id).with_for_update()
+            )
             available = (inventory.quantity - inventory.reserved_quantity) if inventory else 0
             if item.quantity > available or not inventory:
                 raise HTTPException(
@@ -600,6 +637,22 @@ class OrderService:
         self.db.add(order)
         self.db.flush()
 
+        reservation_expiry = (
+            datetime.now(UTC) + timedelta(days=30)
+            if is_cod
+            else datetime.now(UTC) + timedelta(minutes=15)
+        )
+        for variant, qty, _u, _l, _r in raw_items:
+            self.db.add(
+                InventoryReservation(
+                    order_id=order.id,
+                    variant_id=variant.id,
+                    quantity=qty,
+                    status="confirmed" if is_cod else "active",
+                    expires_at=reservation_expiry,
+                )
+            )
+
         if coupon:
             self.db.add(CouponRedemption(coupon_id=coupon.id, user_id=user.id, order_id=order.id))
 
@@ -613,12 +666,11 @@ class OrderService:
             )
         )
 
-        provider_order_id = None if is_cod else f"order_rzp_{secrets.token_hex(6)}"
         self.db.add(
             Payment(
                 order_id=order.id,
                 provider="cod" if is_cod else "razorpay",
-                provider_order_id=provider_order_id,
+                provider_order_id=None,
                 amount=grand_total,
                 currency="INR",
                 status="pending",
@@ -627,10 +679,10 @@ class OrderService:
         self.db.add(
             Shipment(
                 order_id=order.id,
-                provider="vael-express",
-                courier_name="BlueDart Luxury Couture",
+                provider="manual",
+                courier_name=None,
                 status="confirmed" if is_cod else "awaiting_payment",
-                estimated_delivery_at=datetime.now(UTC) + timedelta(days=5),
+                estimated_delivery_at=None,
             )
         )
 
@@ -683,21 +735,54 @@ class OrderService:
     ) -> None:
         if order.payment_status == "paid":
             return
-        for item in order.items:
-            inventory = self.db.scalar(select(Inventory).where(Inventory.variant_id == item.variant_id))
-            if inventory:
-                inventory.reserved_quantity = max(0, inventory.reserved_quantity - item.quantity)
-                inventory.quantity = max(0, inventory.quantity - item.quantity)
-                inventory.version += 1
-                self.db.add(
-                    InventoryMovement(
-                        variant_id=item.variant_id,
-                        change_amount=-item.quantity,
-                        reason="payment_captured",
-                        reference_id=order.order_number,
-                        actor_user_id=actor_user_id,
-                    )
+        for item in sorted(order.items, key=lambda entry: str(entry.variant_id or entry.id)):
+            inventory = self.db.scalar(
+                select(Inventory).where(Inventory.variant_id == item.variant_id).with_for_update()
+            )
+            if not inventory:
+                continue
+            reservation = self.db.scalar(
+                select(InventoryReservation)
+                .where(
+                    InventoryReservation.order_id == order.id,
+                    InventoryReservation.variant_id == item.variant_id,
                 )
+                .with_for_update()
+            )
+            if reservation:
+                if reservation.status == "committed":
+                    continue
+                if reservation.status == "active":
+                    inventory.reserved_quantity = max(0, inventory.reserved_quantity - reservation.quantity)
+                else:
+                    # Reservation was released or expired (e.g. payment retry or late webhook):
+                    # verify unreserved physical stock is still available before committing.
+                    available = inventory.quantity - inventory.reserved_quantity
+                    if available < item.quantity:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Insufficient stock to confirm {item.product_name} ({item.size})",
+                        )
+                reservation.status = "committed"
+            else:
+                inventory.reserved_quantity = max(0, inventory.reserved_quantity - item.quantity)
+
+            if inventory.quantity < item.quantity:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Insufficient stock to confirm {item.product_name} ({item.size})",
+                )
+            inventory.quantity -= item.quantity
+            inventory.version += 1
+            self.db.add(
+                InventoryMovement(
+                    variant_id=item.variant_id,
+                    change_amount=-item.quantity,
+                    reason="payment_captured",
+                    reference_id=order.order_number,
+                    actor_user_id=actor_user_id,
+                )
+            )
 
         payment = order.payments[0] if order.payments else None
         if payment:
@@ -721,8 +806,6 @@ class OrderService:
         )
         if order.shipment:
             order.shipment.status = "preparing"
-            if not order.shipment.tracking_number:
-                order.shipment.tracking_number = f"VAELTRK{secrets.token_hex(4).upper()}"
         customer = self.db.scalar(select(User).where(User.id == order.user_id))
         self._create_order_notification_once(order, user_name=customer.full_name if customer else "Customer")
         self.db.commit()
@@ -771,6 +854,35 @@ class OrderService:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
         if order.payment_status == "paid":
             return self.serialize_order(order)
+        for item in sorted(order.items, key=lambda entry: str(entry.variant_id or entry.id)):
+            if not item.variant_id:
+                continue
+            reservation = self.db.scalar(
+                select(InventoryReservation)
+                .where(
+                    InventoryReservation.order_id == order.id,
+                    InventoryReservation.variant_id == item.variant_id,
+                )
+                .with_for_update()
+            )
+            if reservation and reservation.status == "active":
+                inventory = self.db.scalar(
+                    select(Inventory).where(Inventory.variant_id == item.variant_id).with_for_update()
+                )
+                if inventory:
+                    inventory.reserved_quantity = max(0, inventory.reserved_quantity - reservation.quantity)
+                    inventory.version += 1
+                    self.db.add(
+                        InventoryMovement(
+                            variant_id=item.variant_id,
+                            change_amount=reservation.quantity,
+                            reason="payment_failed_release",
+                            reference_id=order.order_number,
+                            actor_user_id=user.id,
+                        )
+                    )
+                reservation.status = "released"
+
         order.payment_status = "failed"
         payment = order.payments[0] if order.payments else None
         if payment:
@@ -811,13 +923,50 @@ class OrderService:
             )
 
         was_paid = order.payment_status == "paid"
-        for item in order.items:
-            inventory = self.db.scalar(select(Inventory).where(Inventory.variant_id == item.variant_id))
-            if inventory:
-                if was_paid:
-                    inventory.quantity += item.quantity
-                else:
-                    inventory.reserved_quantity = max(0, inventory.reserved_quantity - item.quantity)
+        for item in sorted(order.items, key=lambda entry: str(entry.variant_id or entry.id)):
+            inventory = self.db.scalar(
+                select(Inventory).where(Inventory.variant_id == item.variant_id).with_for_update()
+            )
+            if not inventory:
+                continue
+            reservation = self.db.scalar(
+                select(InventoryReservation)
+                .where(
+                    InventoryReservation.order_id == order.id,
+                    InventoryReservation.variant_id == item.variant_id,
+                )
+                .with_for_update()
+            )
+            if was_paid:
+                inventory.quantity += item.quantity
+                inventory.version += 1
+                if reservation and reservation.status != "released":
+                    reservation.status = "released"
+                self.db.add(
+                    InventoryMovement(
+                        variant_id=item.variant_id,
+                        change_amount=item.quantity,
+                        reason="order_cancelled",
+                        reference_id=order.order_number,
+                        actor_user_id=user.id,
+                    )
+                )
+            elif reservation:
+                if reservation.status in {"active", "confirmed"}:
+                    inventory.reserved_quantity = max(0, inventory.reserved_quantity - reservation.quantity)
+                    inventory.version += 1
+                    reservation.status = "released"
+                    self.db.add(
+                        InventoryMovement(
+                            variant_id=item.variant_id,
+                            change_amount=reservation.quantity,
+                            reason="order_cancelled",
+                            reference_id=order.order_number,
+                            actor_user_id=user.id,
+                        )
+                    )
+            else:
+                inventory.reserved_quantity = max(0, inventory.reserved_quantity - item.quantity)
                 inventory.version += 1
                 self.db.add(
                     InventoryMovement(

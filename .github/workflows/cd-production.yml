@@ -1,0 +1,50 @@
+name: Production CD (Continuous Delivery)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_frontend:
+        description: "Deploy frontend to Vercel"
+        type: boolean
+        default: true
+      deploy_backend:
+        description: "Trigger Render backend deploy hook"
+        type: boolean
+        default: true
+
+jobs:
+  gate-checks:
+    uses: ./.github/workflows/ci-backend.yml
+
+  gate-frontend:
+    uses: ./.github/workflows/ci-frontend.yml
+
+  deploy-production:
+    needs: [gate-checks, gate-frontend]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Deploy Backend via Render Deploy Hook (if configured)
+        if: ${{ inputs.deploy_backend && secrets.RENDER_DEPLOY_HOOK_URL != '' }}
+        run: |
+          curl -fsSL -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+          echo "Triggered Render backend deployment (preDeployCommand runs alembic upgrade head)."
+
+      - name: Deploy Frontend to Vercel (if configured)
+        if: ${{ inputs.deploy_frontend && secrets.VERCEL_TOKEN != '' }}
+        run: |
+          npm i -g vercel
+          vercel pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+          vercel deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Production Smoke Health Verification
+        if: ${{ vars.PRODUCTION_FRONTEND_URL != '' }}
+        run: |
+          curl -fsSL "${{ vars.PRODUCTION_FRONTEND_URL }}" > /dev/null
+          if [ -n "${{ vars.PRODUCTION_BACKEND_HEALTH_URL }}" ]; then
+            curl -fsSL "${{ vars.PRODUCTION_BACKEND_HEALTH_URL }}"
+          fi

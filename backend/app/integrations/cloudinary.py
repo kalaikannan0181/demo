@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from app.core.circuit_breaker import circuits
 from app.core.config import settings
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/avif"}
@@ -57,25 +58,28 @@ def upload_media_asset(
         raise ValueError(f"Unsupported media content type: {content_type}")
 
     if is_cloudinary_configured():
-        signed = sign_cloudinary_upload(resource_type="video" if media_type == "video" else "image")
-        endpoint = (
-            f"https://api.cloudinary.com/v1_1/{settings.CLOUDINARY_CLOUD_NAME}/"
-            f"{'video' if media_type == 'video' else 'image'}/upload"
-        )
-        res = httpx.post(
-            endpoint,
-            data={
-                "api_key": signed["api_key"],
-                "timestamp": str(signed["timestamp"]),
-                "folder": signed["folder"],
-                "signature": signed["signature"],
-            },
-            files={"file": (filename, content, content_type)},
-            timeout=30.0,
-        )
-        res.raise_for_status()
-        body = res.json()
-        return body["secure_url"], body.get("public_id"), media_type
+        def _upload() -> tuple[str, str | None, str]:
+            signed = sign_cloudinary_upload(resource_type="video" if media_type == "video" else "image")
+            endpoint = (
+                f"https://api.cloudinary.com/v1_1/{settings.CLOUDINARY_CLOUD_NAME}/"
+                f"{'video' if media_type == 'video' else 'image'}/upload"
+            )
+            res = httpx.post(
+                endpoint,
+                data={
+                    "api_key": signed["api_key"],
+                    "timestamp": str(signed["timestamp"]),
+                    "folder": signed["folder"],
+                    "signature": signed["signature"],
+                },
+                files={"file": (filename, content, content_type)},
+                timeout=30.0,
+            )
+            res.raise_for_status()
+            body = res.json()
+            return body["secure_url"], body.get("public_id"), media_type
+
+        return circuits.get("cloudinary").call(_upload)
 
     if settings.APP_ENV == "production":
         raise ValueError(

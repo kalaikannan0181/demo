@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vael-frontend
+  namespace: vael-staging
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vael-frontend
+  template:
+    metadata:
+      labels:
+        app: vael-frontend
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: web
+          image: vael-frontend:staging
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vael-frontend
+  namespace: vael-staging
+spec:
+  type: ClusterIP
+  selector:
+    app: vael-frontend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

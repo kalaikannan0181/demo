@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,8 +53,28 @@ class Settings(BaseSettings):
     # Location (Google Maps)
     GOOGLE_MAPS_API_KEY: str = Field(default="", repr=False)
 
-    # Cache (Redis)
+    # Cache (Redis) & Resilience / Gateway Policies
     REDIS_URL: str = ""
+    INSTANCE_ID: str = ""
+    TRUSTED_PROXIES: str = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    MAX_REQUEST_BODY_BYTES: int = 2_097_152
+    MAX_UPLOAD_BODY_BYTES: int = 89_128_960
+    RATE_LIMIT_ENABLED: bool = True
+    CACHE_CATALOG_TTL_SECONDS: int = 300
+    CACHE_PRODUCT_TTL_SECONDS: int = 120
+    CIRCUIT_FAILURE_THRESHOLD: int = 5
+    CIRCUIT_RECOVERY_SECONDS: int = 30
+    CIRCUIT_HALF_OPEN_MAX_CALLS: int = 2
+
+    @field_validator("DATABASE_URL", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        if isinstance(value, str):
+            if value.startswith("postgres://"):
+                return "postgresql+psycopg://" + value.removeprefix("postgres://")
+            if value.startswith("postgresql://"):
+                return "postgresql+psycopg://" + value.removeprefix("postgresql://")
+        return value
 
     @property
     def secure_cookies(self) -> bool:

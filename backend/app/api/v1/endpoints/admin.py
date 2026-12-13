@@ -6,13 +6,14 @@ import json
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import STAFF_ROLES, AuthContext, require_any_role
 from app.core.cache import catalog_cache
+from app.core.config import settings
 from app.database.session import get_db
 from app.integrations.cloudinary import (
     delete_local_media_if_applicable,
@@ -20,6 +21,7 @@ from app.integrations.cloudinary import (
     upload_media_asset,
 )
 from app.integrations.razorpay import create_razorpay_refund
+from app.integrations.resend import refund_update_html, send_transactional_email, shipment_update_html
 from app.models.catalog import Category, Collection, Product, ProductImage, ProductVariant
 from app.models.commerce import (
     AdminAuditLog,
@@ -1119,7 +1121,11 @@ VALID_ORDER_TRANSITIONS: dict[str, set[str]] = {
 @router.patch("/orders/{order_number}", response_model=OrderRead)
 @router.patch("/orders/{order_number}/status", response_model=OrderRead)
 async def admin_update_order(
-    order_number: str, data: AdminOrderUpdate, context: OrderCsrf, db: Database
+    order_number: str,
+    data: AdminOrderUpdate,
+    context: OrderCsrf,
+    db: Database,
+    background_tasks: BackgroundTasks,
 ) -> OrderRead:
     order = db.scalar(OrderService._order_query().where(Order.order_number == order_number))
     if not order:
@@ -1173,6 +1179,21 @@ async def admin_update_order(
             "tracking_number": refreshed.shipment.tracking_number if refreshed.shipment else None,
         },
     )
+    if data.status in {"shipped", "out_for_delivery", "delivered"} and refreshed.shipment:
+        customer = db.scalar(select(User).where(User.id == refreshed.user_id))
+        if customer:
+            background_tasks.add_task(
+                send_transactional_email,
+                to=customer.email,
+                subject=f"Shipment Update ({refreshed.status.replace('_', ' ').title()}) — {refreshed.order_number}",
+                html=shipment_update_html(
+                    full_name=customer.full_name,
+                    order_number=refreshed.order_number,
+                    status=refreshed.status,
+                    courier=refreshed.shipment.courier_name,
+                    tracking_number=refreshed.shipment.tracking_number,
+                ),
+            )
     return OrderService(db).serialize_order(refreshed, include_admin_details=True)
 
 
@@ -1184,9 +1205,13 @@ def admin_list_refunds(_: AdminUser, db: Database) -> list[RefundRead]:
 
 @router.patch("/refunds/{refund_id}", response_model=RefundRead)
 def admin_review_refund(
-    refund_id: UUID, data: AdminRefundUpdate, context: FinanceCsrf, db: Database
+    refund_id: UUID,
+    data: AdminRefundUpdate,
+    context: FinanceCsrf,
+    db: Database,
+    background_tasks: BackgroundTasks,
 ) -> RefundRead:
-    refund = db.scalar(select(Refund).where(Refund.id == refund_id))
+    refund = db.scalar(select(Refund).options(selectinload(Refund.payment)).where(Refund.id == refund_id))
     if not refund:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Refund request not found")
     refund.status = data.status
@@ -1195,11 +1220,30 @@ def admin_review_refund(
     _log_admin(db, context.user.id, f"refund.{data.status}", "refund", str(refund.id))
     db.commit()
     db.refresh(refund)
+    order = db.scalar(select(Order).where(Order.id == refund.payment.order_id)) if refund.payment else None
+    customer = db.scalar(select(User).where(User.id == order.user_id)) if order else None
+    if customer and order:
+        background_tasks.add_task(
+            send_transactional_email,
+            to=customer.email,
+            subject=f"Refund {data.status.title()} — {order.order_number}",
+            html=refund_update_html(
+                full_name=customer.full_name,
+                order_number=order.order_number,
+                amount=str(refund.amount),
+                status=data.status,
+            ),
+        )
     return RefundRead.model_validate(refund)
 
 
 @router.post("/refunds/{refund_id}/process", response_model=RefundRead)
-def admin_process_refund(refund_id: UUID, context: FinanceCsrf, db: Database) -> RefundRead:
+def admin_process_refund(
+    refund_id: UUID,
+    context: FinanceCsrf,
+    db: Database,
+    background_tasks: BackgroundTasks,
+) -> RefundRead:
     refund = db.scalar(
         select(Refund).options(selectinload(Refund.payment)).where(Refund.id == refund_id)
     )
@@ -1211,20 +1255,53 @@ def admin_process_refund(refund_id: UUID, context: FinanceCsrf, db: Database) ->
             detail=f"Cannot process refund in status '{refund.status}'",
         )
     payment = refund.payment
-    rzp_refund = create_razorpay_refund(
-        payment.provider_payment_id or "pay_test",
-        int(refund.amount * 100),
-        refund.reason,
-    )
-    refund.provider_refund_id = rzp_refund.get("id")
-    refund.status = "processed"
     order = db.scalar(select(Order).where(Order.id == payment.order_id))
-    if order:
-        order.payment_status = "refunded"
-        order.status = "refunded"
+    if payment.provider == "cod":
+        refund.status = "processed"
+        if order:
+            order.payment_status = "refunded"
+            order.status = "refunded"
+    else:
+        if settings.APP_ENV == "production" and not payment.provider_payment_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot refund online order without a captured payment transaction ID",
+            )
+        try:
+            rzp_refund = create_razorpay_refund(
+                payment.provider_payment_id or "pay_test",
+                int(refund.amount * 100),
+                refund.reason,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        refund.provider_refund_id = rzp_refund.get("id")
+        rzp_status = rzp_refund.get("status", "processed")
+        if rzp_status == "processed":
+            refund.status = "processed"
+            if order:
+                order.payment_status = "refunded"
+                order.status = "refunded"
+        else:
+            refund.status = "processing"
+            if order:
+                order.status = "refund_processing"
     _log_admin(db, context.user.id, "refund.process", "refund", str(refund.id))
     db.commit()
     db.refresh(refund)
+    customer = db.scalar(select(User).where(User.id == order.user_id)) if order else None
+    if customer and order:
+        background_tasks.add_task(
+            send_transactional_email,
+            to=customer.email,
+            subject=f"Refund {refund.status.title()} — {order.order_number}",
+            html=refund_update_html(
+                full_name=customer.full_name,
+                order_number=order.order_number,
+                amount=str(refund.amount),
+                status=refund.status,
+            ),
+        )
     return RefundRead.model_validate(refund)
 
 

@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: vael_fastapi_cluster
+    metrics_path: /api/v1/admin/metrics/prometheus
+    # Set bearer/cookie credentials or internal scrape token if scraping authenticated admin metrics outside dev.
+    static_configs:
+      - targets:
+          - backend-1:8000
+          - backend-2:8000
+          - backend-3:8000

@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
 import json
@@ -6,7 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.models.commerce import Inventory, InventoryMovement
+from app.models.commerce import Inventory, InventoryMovement, InventoryReservation
 from app.models.identity import Role, User
 from app.services.seed import seed_catalog
 
@@ -87,7 +88,9 @@ def test_seeded_catalog_wishlist_cart_checkout_and_refund_flow(client, db) -> No
         "/api/v1/shipping/serviceability", json={"postal_code": "110003", "subtotal": 32500}
     )
     assert svc.status_code == 200
-    assert svc.json()["serviceable"] is True
+    assert svc.json()["serviceable"] is None
+    assert svc.json()["verified"] is False
+    assert svc.json()["source"] == "manual_unverified"
 
     # Idempotent checkout
     checkout_payload = {
@@ -133,7 +136,8 @@ def test_seeded_catalog_wishlist_cart_checkout_and_refund_flow(client, db) -> No
     )
     assert pay_res.status_code == 200
     assert pay_res.json()["payment_status"] == "paid"
-    assert pay_res.json()["shipment"]["tracking_number"].startswith("VAELTRK")
+    assert pay_res.json()["shipment"]["tracking_number"] is None
+    assert pay_res.json()["shipment"]["status"] == "preparing"
 
     # Request refund
     refund_req = client.post(
@@ -376,4 +380,193 @@ def test_checkout_preview_address_edit_razorpay_and_customer_order_history(clien
     assert order_row["order_number"] == ord_num
     assert order_row["shipping_address"]["postal_code"] == "600086"
     assert order_row["items"][0]["image_url"]
+
+
+def test_inventory_reservation_release_expiration_and_payment_security(client, db, monkeypatch) -> None:
+    seed_catalog(db)
+
+    # 1. Fail-closed webhook check when RAZORPAY_WEBHOOK_SECRET is missing
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", "")
+    wh_no_secret = client.post("/api/v1/payments/razorpay/webhook", content=b"{}")
+    assert wh_no_secret.status_code == 503
+
+    # Register customer & checkout entire stock of a variant
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Kavya Menon",
+            "email": "kavya.menon@example.com",
+            "phone": "+919840011223",
+            "password": "KavyaSilk2026!",
+            "confirm_password": "KavyaSilk2026!",
+        },
+    )
+    assert reg.status_code == 201
+    saree = client.get("/api/v1/products/paithani-saffron-magenta").json()
+    variant_id = saree["variants"][0]["id"]
+    inv = db.scalar(select(Inventory).where(Inventory.variant_id == UUID(variant_id)))
+    assert inv is not None
+    inv.quantity = 2
+    inv.reserved_quantity = 0
+    db.commit()
+
+    client.post(
+        "/api/v1/cart/items",
+        headers=csrf_headers(client),
+        json={"variant_id": variant_id, "quantity": 2},
+    )
+    chk = client.post(
+        "/api/v1/checkout",
+        headers={**csrf_headers(client), "Idempotency-Key": "res-test-1"},
+        json={
+            "shipping_address": {
+                "full_name": "Kavya Menon",
+                "phone": "+919840011223",
+                "line1": "24 Boat Club Road",
+                "city": "Chennai",
+                "state": "Tamil Nadu",
+                "postal_code": "600028",
+                "is_default": True,
+            },
+            "payment_method": "razorpay_test",
+        },
+    )
+    assert chk.status_code == 201
+    order_number = chk.json()["order_number"]
+    db.refresh(inv)
+    assert inv.reserved_quantity == 2
+
+    # 2. Failed payment releases reservation once; calling pay/fail twice or cancelling never double-releases
+    fail1 = client.post(
+        f"/api/v1/orders/{order_number}/pay/fail",
+        headers=csrf_headers(client),
+        json={"reason": "Card declined"},
+    )
+    assert fail1.status_code == 200
+    assert fail1.json()["payment_status"] == "failed"
+    db.refresh(inv)
+    assert inv.reserved_quantity == 0
+
+    fail2 = client.post(
+        f"/api/v1/orders/{order_number}/pay/fail",
+        headers=csrf_headers(client),
+        json={"reason": "Retry declined"},
+    )
+    assert fail2.status_code == 200
+    cancel_res = client.post(
+        f"/api/v1/orders/{order_number}/cancel",
+        headers=csrf_headers(client),
+    )
+    assert cancel_res.status_code == 200
+    db.refresh(inv)
+    assert inv.reserved_quantity == 0
+    assert inv.quantity == 2
+
+    # 3. Payment security: production without keys refuses pay/verify; configured keys enforce signature + gateway fetch
+    client.post(
+        "/api/v1/cart/items",
+        headers=csrf_headers(client),
+        json={"variant_id": variant_id, "quantity": 2},
+    )
+    chk2 = client.post(
+        "/api/v1/checkout",
+        headers={**csrf_headers(client), "Idempotency-Key": "res-test-2"},
+        json={"payment_method": "razorpay_test"},
+    )
+    assert chk2.status_code == 201
+    ord2 = chk2.json()["order_number"]
+    grand_total_paise = int(float(chk2.json()["grand_total"]) * 100)
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "")
+    prod_blocked = client.post(
+        f"/api/v1/orders/{ord2}/pay/verify",
+        headers=csrf_headers(client),
+        json={},
+    )
+    assert prod_blocked.status_code == 503
+
+    # With Razorpay keys set, forged payload is rejected on BOTH endpoints
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_test_key")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "rzp_test_secret")
+    bad_sig = client.post(
+        f"/api/v1/orders/{ord2}/pay/verify",
+        headers=csrf_headers(client),
+        json={
+            "provider_order_id": "order_rzp_forged",
+            "provider_payment_id": "pay_forged",
+            "provider_signature": "bad_sig",
+        },
+    )
+    assert bad_sig.status_code == 400
+
+    # Valid signature + mocked Razorpay API capture succeeds
+    valid_sig = hmac.new(
+        b"rzp_test_secret",
+        b"order_rzp_valid|pay_valid_001",
+        hashlib.sha256,
+    ).hexdigest()
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.payments.fetch_razorpay_payment",
+        lambda _pid: {
+            "id": "pay_valid_001",
+            "order_id": "order_rzp_valid",
+            "amount": grand_total_paise,
+            "currency": "INR",
+            "status": "captured",
+        },
+    )
+    ok_sig = client.post(
+        f"/api/v1/payments/razorpay/verify?order_number={ord2}",
+        headers=csrf_headers(client),
+        json={
+            "provider_order_id": "order_rzp_valid",
+            "provider_payment_id": "pay_valid_001",
+            "provider_signature": valid_sig,
+        },
+    )
+    assert ok_sig.status_code == 200
+    assert ok_sig.json()["payment_status"] == "paid"
+    db.refresh(inv)
+    assert inv.reserved_quantity == 0
+    assert inv.quantity == 0
+
+    # 4. Expired reservation auto-releases on next checkout
+    inv.quantity = 1
+    inv.reserved_quantity = 0
+    db.commit()
+    client.post(
+        "/api/v1/cart/items",
+        headers=csrf_headers(client),
+        json={"variant_id": variant_id, "quantity": 1},
+    )
+    chk3 = client.post(
+        "/api/v1/checkout",
+        headers={**csrf_headers(client), "Idempotency-Key": "res-test-3"},
+        json={"payment_method": "razorpay_test"},
+    )
+    assert chk3.status_code == 201
+    res_row = db.scalar(
+        select(InventoryReservation).where(InventoryReservation.variant_id == UUID(variant_id), InventoryReservation.status == "active")
+    )
+    assert res_row is not None
+    res_row.expires_at = datetime.now(UTC) - timedelta(minutes=2)
+    db.commit()
+
+    client.post(
+        "/api/v1/cart/items",
+        headers=csrf_headers(client),
+        json={"variant_id": variant_id, "quantity": 1},
+    )
+    chk4 = client.post(
+        "/api/v1/checkout",
+        headers={**csrf_headers(client), "Idempotency-Key": "res-test-4"},
+        json={"payment_method": "cod"},
+    )
+    assert chk4.status_code == 201
+    db.refresh(res_row)
+    assert res_row.status == "expired"
+    db.refresh(inv)
+    assert inv.reserved_quantity == 1
 

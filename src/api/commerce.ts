@@ -380,7 +380,7 @@ export type RazorpayCreateOrderResponse = {
   amount: number;
   currency: string;
   key_id: string;
-  mode: "razorpay" | "test_simulation";
+  mode: "live_api" | "razorpay" | "test_simulation";
 };
 
 export async function previewCheckout(couponCode?: string): Promise<CheckoutPreview> {

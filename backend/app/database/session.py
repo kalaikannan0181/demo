@@ -1,9 +1,16 @@
 from collections.abc import Generator
 
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
+from app.core.metrics import metrics
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _count_sql_queries(_conn, _cursor, _statement, _parameters, _context, _executemany) -> None:
+    metrics.record_db_query()
 
 is_sqlite = settings.DATABASE_URL.startswith("sqlite")
 engine_kwargs: dict = {"pool_pre_ping": not is_sqlite}

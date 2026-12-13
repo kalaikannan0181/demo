@@ -67,6 +67,23 @@ class InventoryMovement(UUIDMixin, TimestampMixin, Base):
     )
 
 
+class InventoryReservation(UUIDMixin, TimestampMixin, Base):
+    __tablename__ = "inventory_reservations"
+    __table_args__ = (
+        UniqueConstraint("order_id", "variant_id", name="uq_reservation_order_variant"),
+        CheckConstraint("quantity > 0", name="reservation_quantity_positive"),
+    )
+    order_id: Mapped[UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("orders.id", ondelete="CASCADE"), index=True
+    )
+    variant_id: Mapped[UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("product_variants.id", ondelete="CASCADE"), index=True
+    )
+    quantity: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(24), default="active", index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class Cart(UUIDMixin, TimestampMixin, Base):
     __tablename__ = "carts"
     user_id: Mapped[UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), unique=True)

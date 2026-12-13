@@ -6,8 +6,13 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import CsrfUser, CurrentUser
+from app.api.v1.endpoints.payments import verify_and_confirm_gateway_payment
 from app.database.session import get_db
-from app.integrations.resend import order_confirmation_html, send_transactional_email
+from app.integrations.resend import (
+    order_confirmation_html,
+    payment_failed_html,
+    send_transactional_email,
+)
 from app.schemas.commerce import (
     CheckoutPreviewRequest,
     CheckoutPreviewResponse,
@@ -80,12 +85,7 @@ async def verify_payment(
     background_tasks: BackgroundTasks,
 ) -> OrderRead:
     service = OrderService(db)
-    updated = service.verify_payment(
-        context.user,
-        order_number,
-        data.provider_payment_id,
-        provider_order_id=data.provider_order_id,
-    )
+    updated = verify_and_confirm_gateway_payment(db, context.user, order_number, data)
     background_tasks.add_task(
         send_transactional_email,
         to=context.user.email,
@@ -109,8 +109,19 @@ async def fail_payment(
     data: PaymentFailRequest,
     context: CsrfUser,
     db: Database,
+    background_tasks: BackgroundTasks,
 ) -> OrderRead:
     failed = OrderService(db).mark_payment_failed(context.user, order_number, data.reason)
+    background_tasks.add_task(
+        send_transactional_email,
+        to=context.user.email,
+        subject=f"Payment Failed — {failed.order_number}",
+        html=payment_failed_html(
+            full_name=context.user.full_name,
+            order_number=failed.order_number,
+            reason=data.reason,
+        ),
+    )
     await ws_manager.notify_order_update(
         context.user.id,
         {"type": "order.payment_failed", "order_number": failed.order_number, "status": failed.status},

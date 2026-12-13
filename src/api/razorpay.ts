@@ -47,7 +47,7 @@ export async function processRazorpayForOrder(params: {
 }): Promise<ApiOrder> {
   const gateway = await createRazorpayOrder(params.orderNumber);
 
-  if (gateway.mode === "razorpay") {
+  if (gateway.mode === "live_api" || gateway.mode === "razorpay") {
     const loaded = await loadRazorpayScript();
     if (!loaded || !window.Razorpay) {
       const reason = "Unable to load Razorpay Standard Checkout script";
@@ -95,7 +95,15 @@ export async function processRazorpayForOrder(params: {
     });
   }
 
-  // Test simulation mode when live Razorpay keys are not yet configured in .env
+  const isProductionHost =
+    import.meta.env.PROD &&
+    typeof window !== "undefined" &&
+    !["localhost", "127.0.0.1"].includes(window.location.hostname);
+  if (isProductionHost) {
+    throw new Error("Razorpay live gateway credentials are not configured on the server.");
+  }
+
+  // Local development simulation when Razorpay keys are not configured in .env
   try {
     return await verifyRazorpayPayment(params.orderNumber, {
       provider_order_id: gateway.razorpay_order_id,

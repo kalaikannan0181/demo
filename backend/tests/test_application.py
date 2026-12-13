@@ -4,10 +4,12 @@ from app.database.base import Base
 from app.main import app
 
 
-def test_health_endpoint() -> None:
-    response = TestClient(app).get("/api/v1/health")
+def test_health_endpoint(client) -> None:
+    response = client.get("/api/v1/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "connected"
 
 
 def test_openapi_exposes_catalogue_routes() -> None:

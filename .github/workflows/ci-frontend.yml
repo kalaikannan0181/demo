@@ -1,0 +1,46 @@
+name: Frontend CI
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  frontend-build-and-typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10.34.3"
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify TypeScript compilation
+        run: pnpm exec tsc --noEmit
+
+      - name: Build production Vite bundle
+        env:
+          VITE_API_BASE_URL: /api/v1
+        run: pnpm build
+
+      - name: Verify static media assets in dist
+        run: |
+          test -d dist/images
+          test -d dist/videos
+          img_count=$(find dist/images -type f -name '*.jpg' | wc -l)
+          vid_count=$(find dist/videos -type f -name '*.mp4' | wc -l)
+          echo "Bundled images=$img_count videos=$vid_count"
+          test "$img_count" -ge 48
+          test "$vid_count" -ge 6

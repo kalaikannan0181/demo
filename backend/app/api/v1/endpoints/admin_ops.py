@@ -8,13 +8,18 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.dependencies import STAFF_ROLES, AuthContext, require_any_role
 from app.core.cache import catalog_cache
+from app.core.circuit_breaker import circuits
 from app.core.config import settings
+from app.core.metrics import metrics
+from app.core.rate_limit import DEFAULT_POLICIES, RateLimitPolicy, rate_limiter
+from app.core.redis_client import check_redis_health
 from app.core.security import hash_password
 from app.database.session import get_db
 from app.models.catalog import Product, ProductVariant
@@ -123,12 +128,21 @@ def _period_bounds(
 
 @homepage_public_router.get("", response_model=list[HomepageBlockRead])
 def public_homepage_blocks(db: Database) -> list[HomepageBlockRead]:
+    cached = catalog_cache.get("vael:homepage")
+    if cached is not None:
+        return [HomepageBlockRead.model_validate(item) for item in cached]
     rows = db.scalars(
         select(HomepageBlock)
         .where(HomepageBlock.is_published.is_(True))
         .order_by(HomepageBlock.display_order, HomepageBlock.section_key)
     )
-    return [HomepageBlockRead.model_validate(r) for r in rows]
+    result = [HomepageBlockRead.model_validate(r) for r in rows]
+    catalog_cache.set(
+        "vael:homepage",
+        [item.model_dump(mode="json") for item in result],
+        ttl_seconds=settings.CACHE_CATALOG_TTL_SECONDS,
+    )
+    return result
 
 
 # --- Business Analytics ---
@@ -571,6 +585,7 @@ def admin_delete_homepage_block(section_key: str, context: ProductCsrf, db: Data
     _log_admin(db, context.user.id, "homepage.delete", "homepage_block", section_key)
     db.delete(block)
     db.commit()
+    catalog_cache.invalidate_catalog()
 
 
 # --- Notifications Centre ---
@@ -835,3 +850,86 @@ def admin_upsert_setting(
     db.commit()
     db.refresh(row)
     return StoreSettingRead.model_validate(row)
+
+
+# --- Operational Observability & Runtime Policies ---
+
+
+class RateLimitPolicyUpdate(BaseModel):
+    limit: int = Field(ge=1, le=10000)
+    window_seconds: int = Field(ge=5, le=86400)
+
+
+@router.get("/metrics")
+def admin_operational_metrics(_: AdminUser, db: Database) -> dict:
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    return {
+        "metrics": metrics.snapshot(),
+        "dependencies": {
+            "postgres": "connected" if db_ok else "error",
+            "redis": check_redis_health(),
+        },
+        "circuits": circuits.all_snapshots(),
+        "rate_limit_policies": {
+            name: {
+                "limit": rate_limiter.get_policy(policy).limit,
+                "window_seconds": rate_limiter.get_policy(policy).window_seconds,
+                "algorithm": rate_limiter.get_policy(policy).algorithm,
+            }
+            for name, policy in DEFAULT_POLICIES.items()
+        },
+    }
+
+
+@router.get("/metrics/prometheus", response_class=PlainTextResponse)
+def admin_prometheus_metrics(_: AdminUser, db: Database) -> PlainTextResponse:
+    db_ok = True
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    redis_status = check_redis_health()
+    body = metrics.render_prometheus(
+        circuits.all_snapshots(),
+        redis_ok=redis_status.get("status") == "connected",
+        db_ok=db_ok,
+    )
+    return PlainTextResponse(content=body, media_type="text/plain; version=0.0.4")
+
+
+@router.put("/rate-limits/{policy_name}")
+def admin_update_rate_limit_policy(
+    policy_name: str,
+    data: RateLimitPolicyUpdate,
+    context: SuperAdminCsrf,
+    db: Database,
+) -> dict:
+    base = DEFAULT_POLICIES.get(policy_name)
+    if not base:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown rate-limit policy")
+    updated = RateLimitPolicy(
+        name=policy_name,
+        limit=data.limit,
+        window_seconds=data.window_seconds,
+        algorithm=base.algorithm,
+    )
+    rate_limiter.set_policy_override(updated)
+    _log_admin(
+        db,
+        context.user.id,
+        "rate_limit.update",
+        "policy",
+        policy_name,
+        {"limit": data.limit, "window_seconds": data.window_seconds},
+    )
+    db.commit()
+    return {
+        "policy": updated.name,
+        "limit": updated.limit,
+        "window_seconds": updated.window_seconds,
+        "algorithm": updated.algorithm,
+    }

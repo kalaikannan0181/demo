@@ -531,12 +531,18 @@ export function CheckoutPage() {
         </div>
 
         {error && <p className="form-error">{error}</p>}
+        {previewQuery.isError && (
+          <p className="form-error">
+            Unable to connect to the VAEL checkout server to verify pricing and stock. Payment
+            submission is disabled until the backend is available.
+          </p>
+        )}
 
         {pendingOrder ? (
           <button
             type="button"
             className="button dark full"
-            disabled={submitting}
+            disabled={submitting || previewQuery.isError}
             onClick={() => void handlePlaceOrder()}
           >
             <RotateCcw size={14} />{" "}
@@ -546,7 +552,7 @@ export function CheckoutPage() {
           <button
             type="button"
             className="button dark full"
-            disabled={submitting}
+            disabled={submitting || previewQuery.isError}
             onClick={() => void handlePlaceOrder()}
           >
             {submitting ? "Processing…" : "Place saree order"} <ArrowUpRight />
