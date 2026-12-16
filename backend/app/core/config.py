@@ -93,8 +93,12 @@ class Settings(BaseSettings):
             return {"check_same_thread": False}
         args: dict = {}
         ssl_mode = self.DATABASE_SSL_MODE.strip()
-        if not ssl_mode and self.APP_ENV == "production" and "sslmode=" not in self.DATABASE_URL:
-            if not any(h in self.DATABASE_URL for h in ("@localhost", "@127.0.0.1", "@postgres:")):
+        is_hosted_supabase = ".supabase.co" in self.DATABASE_URL or ".supabase.com" in self.DATABASE_URL
+        if not ssl_mode and "sslmode=" not in self.DATABASE_URL:
+            if is_hosted_supabase or (
+                self.APP_ENV == "production"
+                and not any(h in self.DATABASE_URL for h in ("@localhost", "@127.0.0.1", "@postgres:"))
+            ):
                 ssl_mode = "require"
         if ssl_mode and "sslmode=" not in self.DATABASE_URL:
             args["sslmode"] = ssl_mode

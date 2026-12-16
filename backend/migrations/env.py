@@ -29,9 +29,14 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     connect_args: dict = {}
+    is_hosted_supabase = ".supabase.co" in migration_url or ".supabase.com" in migration_url
     if settings.DATABASE_SSL_MODE and not migration_url.startswith("sqlite") and "sslmode=" not in migration_url:
         connect_args["sslmode"] = settings.DATABASE_SSL_MODE
-    elif settings.APP_ENV == "production" and not migration_url.startswith("sqlite") and "sslmode=" not in migration_url:
+    elif (
+        (is_hosted_supabase or settings.APP_ENV == "production")
+        and not migration_url.startswith("sqlite")
+        and "sslmode=" not in migration_url
+    ):
         if not any(h in migration_url for h in ("@localhost", "@127.0.0.1", "@postgres:")):
             connect_args["sslmode"] = "require"
     connectable = create_engine(
