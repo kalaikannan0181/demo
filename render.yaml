@@ -26,7 +26,7 @@ services:
       - key: CORS_ORIGINS
         value: https://demo-xr6t.vercel.app
       - key: BACKEND_URL
-        value: https://vael-fashion-api.onrender.com
+        value: https://demo-zhwf.onrender.com
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL

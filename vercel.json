@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://vael-fashion-api.onrender.com/api/:path*"
+      "destination": "https://demo-zhwf.onrender.com/api/:path*"
     },
     {
       "source": "/((?!api/|assets/|images/|videos/|uploads/|favicon\\..*).*)",
